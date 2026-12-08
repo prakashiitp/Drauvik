@@ -20,6 +20,7 @@ function renderElement(element: CanvasElement) {
     const points = element.x + element.width / 2 + ',' + element.y + ' ' + (element.x + element.width) + ',' + (element.y + element.height / 2) + ' ' + (element.x + element.width / 2) + ',' + (element.y + element.height) + ' ' + element.x + ',' + (element.y + element.height / 2)
     return <polygon key={element.id} points={points} fill={element.fill} stroke={element.stroke} strokeWidth={element.strokeWidth} />
   }
+  if (element.type === 'image') return <image key={element.id} href={element.src} x={element.x} y={element.y} width={element.width} height={element.height} />
   if (element.type === 'text') return <text key={element.id} x={element.x} y={element.y} fill={element.stroke} fontSize={element.fontSize} fontFamily="DM Sans, sans-serif">{element.text}</text>
   if (element.type === 'draw') return <polyline key={element.id} points={element.points.map((point) => point.x + ',' + point.y).join(' ')} fill="none" stroke={element.stroke} strokeWidth={element.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
   return <line key={element.id} x1={element.x} y1={element.y} x2={element.x2} y2={element.y2} stroke={element.stroke} strokeWidth={element.strokeWidth} strokeLinecap="round" markerEnd={element.type === 'arrow' ? 'url(#arrowhead)' : undefined} />

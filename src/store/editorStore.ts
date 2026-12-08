@@ -2,12 +2,26 @@ import { create } from 'zustand'
 import type { CanvasElement, Point, ToolId } from '../types/editor'
 
 type Snapshot = { elements: CanvasElement[]; selectedIds: string[] }
+export type Board = { id: string; name: string; elements: CanvasElement[] }
+const STORAGE_KEY = 'drauvik-workspace-v1'
+const defaultBoard: Board = { id: 'board-default', name: 'Untitled board', elements: [] }
+function loadWorkspace(): { boards: Board[]; currentBoardId: string; elements: CanvasElement[] } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as { boards?: Board[]; currentBoardId?: string } | null
+    const boards = saved?.boards?.length ? saved.boards : [defaultBoard]
+    const currentBoardId = boards.some((board) => board.id === saved?.currentBoardId) ? saved!.currentBoardId! : boards[0].id
+    return { boards, currentBoardId, elements: boards.find((board) => board.id === currentBoardId)?.elements ?? [] }
+  } catch { return { boards: [defaultBoard], currentBoardId: defaultBoard.id, elements: [] } }
+}
+const initialWorkspace = typeof window === 'undefined' ? { boards: [defaultBoard], currentBoardId: defaultBoard.id, elements: [] as CanvasElement[] } : loadWorkspace()
 export type LayerOrder = 'forward' | 'backward' | 'front' | 'back'
 type EditorState = {
   activeTool: ToolId
   zoom: number
   pan: Point
   elements: CanvasElement[]
+  boards: Board[]
+  currentBoardId: string
   selectedIds: string[]
   clipboard: CanvasElement[]
   past: Snapshot[]
@@ -19,12 +33,16 @@ type EditorState = {
   zoomAt: (zoom: number, point: Point) => void
   fitToScreen: () => void
   selectElements: (ids: string[], additive?: boolean) => void
+  selectAll: () => void
+  createBoard: (name?: string) => void
+  switchBoard: (id: string) => void
+  renameBoard: (name: string) => void
   addElement: (element: CanvasElement) => void
   beginInteraction: () => void
   updateElements: (updater: (element: CanvasElement) => CanvasElement) => void
   commitInteraction: () => void
   deleteSelected: () => void
-  updateSelectedStyle: (patch: Partial<Pick<CanvasElement, 'stroke' | 'strokeWidth' | 'fill' | 'opacity'>>) => void
+  updateSelectedStyle: (patch: Partial<Pick<CanvasElement, 'stroke' | 'strokeWidth' | 'fill' | 'opacity' | 'strokeStyle' | 'roughness' | 'fontFamily' | 'fontSize' | 'textAlign'>>) => void
   copySelected: () => void
   pasteClipboard: () => void
   duplicateSelected: () => void
@@ -47,7 +65,7 @@ const cloneWithOffset = (element: CanvasElement, offset: number): CanvasElement 
 }
 
 export const useEditorStore = create<EditorState>((set) => ({
-  activeTool: 'select', zoom: 100, pan: { x: 0, y: 0 }, elements: [], selectedIds: [], clipboard: [], past: [], future: [], interactionStart: null,
+  activeTool: 'select', zoom: 100, pan: { x: 0, y: 0 }, elements: initialWorkspace.elements, boards: initialWorkspace.boards, currentBoardId: initialWorkspace.currentBoardId, selectedIds: [], clipboard: [], past: [], future: [], interactionStart: null,
   setActiveTool: (activeTool) => set({ activeTool }),
   setZoom: (zoom) => set({ zoom: Math.round(Math.min(300, Math.max(25, zoom)) * 100) / 100 }),
   setPan: (pan) => set({ pan }),
@@ -57,6 +75,10 @@ export const useEditorStore = create<EditorState>((set) => ({
   fitToScreen: () => set((state) => { const visible = state.elements.filter((element) => element.visible !== false); if (!visible.length) return { zoom: 100, pan: { x: 0, y: 0 } }; const bounds = visible.map((element) => { if (element.type === 'draw') { const xs = element.points.map((point) => point.x), ys = element.points.map((point) => point.y); return { x: Math.min(...xs), y: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) } } if (element.type === 'line' || element.type === 'arrow') return { x: Math.min(element.x, element.x2), y: Math.min(element.y, element.y2), right: Math.max(element.x, element.x2), bottom: Math.max(element.y, element.y2) }; if (element.type === 'text') return { x: element.x, y: element.y - element.fontSize, right: element.x + element.text.length * element.fontSize * .6, bottom: element.y }; return { x: element.x, y: element.y, right: element.x + element.width, bottom: element.y + element.height } }); const left = Math.min(...bounds.map((bound) => bound.x)), top = Math.min(...bounds.map((bound) => bound.y)), right = Math.max(...bounds.map((bound) => bound.right)), bottom = Math.max(...bounds.map((bound) => bound.bottom)); const width = Math.max(1, right - left), height = Math.max(1, bottom - top), nextZoom = Math.round(Math.min(200, Math.max(25, Math.min((window.innerWidth * .72) / width, (window.innerHeight * .72) / height) * 100) * 100) / 100, scale = nextZoom / 100; return { zoom: nextZoom, pan: { x: (window.innerWidth - width * scale) / 2 - left * scale, y: (window.innerHeight - height * scale) / 2 - top * scale } } }),
   */
   selectElements: (ids, additive = false) => set((state) => { const expanded = ids.flatMap((id) => { const element = state.elements.find((item) => item.id === id); return element?.groupId ? state.elements.filter((item) => item.groupId === element.groupId).map((item) => item.id) : [id] }); return { selectedIds: additive ? Array.from(new Set([...state.selectedIds, ...expanded])) : Array.from(new Set(expanded)) } }),
+  selectAll: () => set((state) => ({ selectedIds: state.elements.filter((element) => element.visible !== false).map((element) => element.id) })),
+  createBoard: (name = 'Untitled board') => set((state) => { const board = { id: 'board-' + Date.now(), name, elements: [] }; const boards = state.boards.map((item) => item.id === state.currentBoardId ? { ...item, elements: state.elements } : item); return { boards: [...boards, board], currentBoardId: board.id, elements: [], selectedIds: [], past: [], future: [], interactionStart: null, pan: { x: 0, y: 0 }, zoom: 100 } }),
+  switchBoard: (id) => set((state) => { const target = state.boards.find((board) => board.id === id); if (!target || target.id === state.currentBoardId) return {}; const boards = state.boards.map((item) => item.id === state.currentBoardId ? { ...item, elements: state.elements } : item); return { boards, currentBoardId: target.id, elements: target.elements, selectedIds: [], past: [], future: [], interactionStart: null, pan: { x: 0, y: 0 }, zoom: 100 } }),
+  renameBoard: (name) => set((state) => { const cleanName = name.trim() || 'Untitled board'; return { boards: state.boards.map((board) => board.id === state.currentBoardId ? { ...board, name: cleanName } : board) } }),
   addElement: (element) => set((state) => ({ elements: [...state.elements, element], selectedIds: [element.id], ...withHistory(state, snapshot(state)) })),
   beginInteraction: () => set((state) => ({ interactionStart: snapshot(state) })),
   updateElements: (updater) => set((state) => ({ elements: state.elements.map(updater) })),

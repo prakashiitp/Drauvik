@@ -3,8 +3,8 @@ import { useState } from 'react'
 import { useEditorStore, type LayerOrder } from '../../store/editorStore'
 import type { CanvasElement } from '../../types/editor'
 
-const labels: Record<CanvasElement['type'], string> = { rectangle: 'Rectangle', ellipse: 'Ellipse', diamond: 'Diamond', line: 'Line', arrow: 'Arrow', draw: 'Freehand', text: 'Text' }
-const iconByType: Record<CanvasElement['type'], string> = { rectangle: '▭', ellipse: '○', diamond: '◇', line: '╱', arrow: '➜', draw: '✎', text: 'T' }
+const labels: Record<CanvasElement['type'], string> = { rectangle: 'Rectangle', ellipse: 'Ellipse', diamond: 'Diamond', line: 'Line', arrow: 'Arrow', draw: 'Freehand', text: 'Text', image: 'Image' }
+const iconByType: Record<CanvasElement['type'], string> = { rectangle: '▭', ellipse: '○', diamond: '◇', line: '╱', arrow: '➜', draw: '✎', text: 'T', image: '▧' }
 
 export function LayersPanel() {
   const [collapsed, setCollapsed] = useState(false)
