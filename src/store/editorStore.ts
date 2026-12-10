@@ -38,6 +38,8 @@ type EditorState = {
   switchBoard: (id: string) => void
   renameBoard: (name: string) => void
   addElement: (element: CanvasElement) => void
+  updateElement: (id: string, updater: (element: CanvasElement) => CanvasElement) => void
+  removeElement: (id: string) => void
   beginInteraction: () => void
   updateElements: (updater: (element: CanvasElement) => CanvasElement) => void
   commitInteraction: () => void
@@ -80,6 +82,8 @@ export const useEditorStore = create<EditorState>((set) => ({
   switchBoard: (id) => set((state) => { const target = state.boards.find((board) => board.id === id); if (!target || target.id === state.currentBoardId) return {}; const boards = state.boards.map((item) => item.id === state.currentBoardId ? { ...item, elements: state.elements } : item); return { boards, currentBoardId: target.id, elements: target.elements, selectedIds: [], past: [], future: [], interactionStart: null, pan: { x: 0, y: 0 }, zoom: 100 } }),
   renameBoard: (name) => set((state) => { const cleanName = name.trim() || 'Untitled board'; return { boards: state.boards.map((board) => board.id === state.currentBoardId ? { ...board, name: cleanName } : board) } }),
   addElement: (element) => set((state) => ({ elements: [...state.elements, element], selectedIds: [element.id], ...withHistory(state, snapshot(state)) })),
+  updateElement: (id, updater) => set((state) => ({ elements: state.elements.map((element) => element.id === id ? updater(element) : element), ...withHistory(state, snapshot(state)) })),
+  removeElement: (id) => set((state) => ({ elements: state.elements.filter((element) => element.id !== id), selectedIds: state.selectedIds.filter((selectedId) => selectedId !== id), ...withHistory(state, snapshot(state)) })),
   beginInteraction: () => set((state) => ({ interactionStart: snapshot(state) })),
   updateElements: (updater) => set((state) => ({ elements: state.elements.map(updater) })),
   commitInteraction: () => set((state) => state.interactionStart ? { ...withHistory(state, state.interactionStart), interactionStart: null } : {}),

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent, type WheelEvent } from 'react'
-import type { CanvasElement, Point, ToolId } from '../../types/editor'
+import rough from 'roughjs/bin/rough'
+import type { CanvasElement, ElementBinding, Point, ToolId } from '../../types/editor'
 import { useEditorStore } from '../../store/editorStore'
 
 const defaultStyle = { stroke: '#5b5ce2', strokeWidth: 2, fill: 'rgba(91, 92, 226, 0.08)', opacity: 1, strokeStyle: 'solid' as const, roughness: 0, fontFamily: 'DM Sans', fontSize: 20, textAlign: 'left' as const, locked: false, visible: true, rotation: 0 }
@@ -10,6 +11,7 @@ type Interaction = { kind: 'move' | 'resize' | 'rotate' | 'endpoint'; start: Poi
 
 const makeId = () => 'element-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)
 const normalize = (start: Point, end: Point) => ({ x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y) })
+const capturePointer = (element: Element | null, pointerId: number) => { try { element?.setPointerCapture(pointerId) } catch { /* Synthetic events and cancelled touches may not have an active pointer. */ } }
 
 function getBounds(element: CanvasElement): Bounds {
   if (element.type === 'draw') {
@@ -42,8 +44,8 @@ function translate(element: CanvasElement, dx: number, dy: number): CanvasElemen
 
 function rotatePoint(point: Point, center: Point, angle: number): Point { const radians = angle * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians); return { x: center.x + (point.x - center.x) * cos - (point.y - center.y) * sin, y: center.y + (point.x - center.x) * sin + (point.y - center.y) * cos } }
 function rotateElement(element: CanvasElement, center: Point, angle: number): CanvasElement {
-  if (element.type === 'draw') return { ...element, points: element.points.map((point) => rotatePoint(point, center, angle)), rotation: (element.rotation ?? 0) + angle }
-  if (element.type === 'line' || element.type === 'arrow') { const start = rotatePoint({ x: element.x, y: element.y }, center, angle), end = rotatePoint({ x: element.x2, y: element.y2 }, center, angle); return { ...element, x: start.x, y: start.y, x2: end.x, y2: end.y, rotation: (element.rotation ?? 0) + angle } }
+  if (element.type === 'draw') return { ...element, points: element.points.map((point) => rotatePoint(point, center, angle)), rotation: 0 }
+  if (element.type === 'line' || element.type === 'arrow') { const start = rotatePoint({ x: element.x, y: element.y }, center, angle), end = rotatePoint({ x: element.x2, y: element.y2 }, center, angle); return { ...element, x: start.x, y: start.y, x2: end.x, y2: end.y, rotation: 0 } }
   if (element.type === 'text') { const point = rotatePoint({ x: element.x, y: element.y }, center, angle); return { ...element, x: point.x, y: point.y, rotation: (element.rotation ?? 0) + angle } }
   if ('width' in element) { const point = rotatePoint({ x: element.x + element.width / 2, y: element.y + element.height / 2 }, center, angle); return { ...element, x: point.x - element.width / 2, y: point.y - element.height / 2, rotation: (element.rotation ?? 0) + angle } }
   return element
@@ -51,14 +53,29 @@ function rotateElement(element: CanvasElement, center: Point, angle: number): Ca
 function translateWithBindings(element: CanvasElement, dx: number, dy: number, movedIds: string[]): CanvasElement {
   const moved = translate(element, dx, dy)
   if (element.type !== 'arrow') return moved
-  return { ...element, x: element.startBinding && movedIds.includes(element.startBinding) ? element.x + dx : element.x, y: element.startBinding && movedIds.includes(element.startBinding) ? element.y + dy : element.y, x2: element.endBinding && movedIds.includes(element.endBinding) ? element.x2 + dx : element.x2, y2: element.endBinding && movedIds.includes(element.endBinding) ? element.y2 + dy : element.y2 }
+  const bindingId = (binding: string | { elementId: string } | undefined) => typeof binding === 'string' ? binding : binding?.elementId
+  return { ...element, x: element.startBinding && movedIds.includes(bindingId(element.startBinding) ?? '') ? element.x + dx : element.x, y: element.startBinding && movedIds.includes(bindingId(element.startBinding) ?? '') ? element.y + dy : element.y, x2: element.endBinding && movedIds.includes(bindingId(element.endBinding) ?? '') ? element.x2 + dx : element.x2, y2: element.endBinding && movedIds.includes(bindingId(element.endBinding) ?? '') ? element.y2 + dy : element.y2 }
 }
 
-function findBinding(point: Point, elements: CanvasElement[], excludeId: string): string | undefined {
-  return elements.find((element) => element.id !== excludeId && ['rectangle', 'ellipse', 'diamond', 'image'].includes(element.type) && (() => { const bounds = getBounds(element); return point.x >= bounds.x - 18 && point.x <= bounds.x + bounds.width + 18 && point.y >= bounds.y - 18 && point.y <= bounds.y + bounds.height + 18 })())?.id
+function perimeterAnchor(point: Point, element: CanvasElement): Point | undefined {
+  if (!['rectangle', 'ellipse', 'diamond', 'image'].includes(element.type)) return undefined
+  const bounds = getBounds(element), center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }, dx = point.x - center.x, dy = point.y - center.y
+  if (Math.abs(dx) < .001 && Math.abs(dy) < .001) return { x: center.x, y: bounds.y }
+  let scale = 1
+  if (element.type === 'ellipse') scale = 1 / Math.sqrt((dx * dx) / ((bounds.width / 2) ** 2) + (dy * dy) / ((bounds.height / 2) ** 2))
+  else if (element.type === 'diamond') scale = 1 / (Math.abs(dx) / (bounds.width / 2) + Math.abs(dy) / (bounds.height / 2))
+  else scale = Math.min((bounds.width / 2) / Math.max(Math.abs(dx), .001), (bounds.height / 2) / Math.max(Math.abs(dy), .001))
+  return { x: center.x + dx * scale, y: center.y + dy * scale }
+}
+function findBinding(point: Point, elements: CanvasElement[], excludeId: string): { binding: ElementBinding; point: Point } | undefined {
+  let nearest: { binding: ElementBinding; point: Point; distance: number } | undefined
+  elements.filter((item) => item.id !== excludeId && item.visible !== false && !item.locked).forEach((item) => { const anchor = perimeterAnchor(point, item); if (!anchor) return; const distance = Math.hypot(anchor.x - point.x, anchor.y - point.y); if (distance <= 24 && (!nearest || distance < nearest.distance)) nearest = { binding: { elementId: item.id, anchor }, point: anchor, distance } })
+  return nearest ? { binding: nearest.binding, point: nearest.point } : undefined
 }
 function attachBindings(element: CanvasElement, elements: CanvasElement[], start: Point, end: Point): CanvasElement {
-  return element.type === 'arrow' ? { ...element, startBinding: findBinding(start, elements, element.id), endBinding: findBinding(end, elements, element.id) } : element
+  if (element.type !== 'arrow') return element
+  const startMatch = findBinding(start, elements, element.id), endMatch = findBinding(end, elements, element.id)
+  return { ...element, x: startMatch?.point.x ?? element.x, y: startMatch?.point.y ?? element.y, x2: endMatch?.point.x ?? element.x2, y2: endMatch?.point.y ?? element.y2, startBinding: startMatch?.binding, endBinding: endMatch?.binding }
 }
 
 function resizeElement(element: CanvasElement, oldBounds: Bounds, newBounds: Bounds): CanvasElement {
@@ -74,7 +91,7 @@ function resizeElement(element: CanvasElement, oldBounds: Bounds, newBounds: Bou
   return element
 }
 
-function renderElement(element: CanvasElement) {
+export function renderElement(element: CanvasElement) {
   const common = { 'data-element-id': element.id, opacity: element.opacity }
   const dash = element.strokeStyle === 'dashed' ? '8 6' : element.strokeStyle === 'dotted' ? '2 5' : undefined
   if (element.type === 'rectangle') return <rect key={element.id} {...common} x={element.x} y={element.y} width={element.width} height={element.height} rx="4" fill={element.fill} stroke={element.stroke} strokeWidth={element.strokeWidth} strokeDasharray={dash} transform={element.rotation ? 'rotate(' + element.rotation + ' ' + (element.x + element.width / 2) + ' ' + (element.y + element.height / 2) + ')' : undefined} />
@@ -89,6 +106,28 @@ function renderElement(element: CanvasElement) {
   return <line key={element.id} {...common} x1={element.x} y1={element.y} x2={element.x2} y2={element.y2} stroke={element.stroke} strokeWidth={element.strokeWidth} strokeDasharray={dash} strokeLinecap="round" markerEnd={element.type === 'arrow' ? 'url(#arrowhead)' : undefined} />
 }
 
+function renderNativeElement(element: CanvasElement) {
+  const common = { 'data-element-id': element.id, opacity: element.opacity }
+  if (element.type === 'image') return <image key={element.id} {...common} href={element.src} x={element.x} y={element.y} width={element.width} height={element.height} preserveAspectRatio="none" transform={element.rotation ? 'rotate(' + element.rotation + ' ' + (element.x + element.width / 2) + ' ' + (element.y + element.height / 2) + ')' : undefined} />
+  if (element.type === 'text') return <text key={element.id} {...common} x={element.x} y={element.y} fill={element.stroke} fontSize={element.fontSize ?? 20} fontFamily={(element.fontFamily ?? 'DM Sans') + ', sans-serif'} textAnchor={element.textAlign === 'center' ? 'middle' : element.textAlign === 'right' ? 'end' : 'start'} transform={element.rotation ? 'rotate(' + element.rotation + ' ' + element.x + ' ' + element.y + ')' : undefined}>{element.text.split('\n').map((line, index) => <tspan key={index} x={element.x} dy={index === 0 ? 0 : (element.fontSize ?? 20) * 1.25}>{line || ' '}</tspan>)}</text>
+  return null
+}
+
+function roughOptions(element: CanvasElement) {
+  return { stroke: element.stroke, strokeWidth: element.strokeWidth, roughness: element.roughness ?? 0, fill: element.fill === 'transparent' ? undefined : element.fill, fillStyle: 'solid' as const, strokeLineDash: element.strokeStyle === 'dashed' ? [8, 6] : element.strokeStyle === 'dotted' ? [2, 5] : undefined }
+}
+
+function drawRoughElement(generator: ReturnType<typeof rough.svg>, element: CanvasElement) {
+  const options = roughOptions(element), group = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+  group.setAttribute('data-element-id', element.id); group.setAttribute('opacity', String(element.opacity)); if (element.rotation && 'width' in element) group.setAttribute('transform', 'rotate(' + element.rotation + ' ' + (element.x + element.width / 2) + ' ' + (element.y + element.height / 2) + ')'); if (element.rotation && element.type === 'text') group.setAttribute('transform', 'rotate(' + element.rotation + ' ' + element.x + ' ' + element.y + ')')
+  if (element.type === 'rectangle') group.append(generator.rectangle(element.x, element.y, element.width, element.height, options))
+  else if (element.type === 'ellipse') group.append(generator.ellipse(element.x + element.width / 2, element.y + element.height / 2, element.width, element.height, options))
+  else if (element.type === 'diamond') group.append(generator.polygon([[element.x + element.width / 2, element.y], [element.x + element.width, element.y + element.height / 2], [element.x + element.width / 2, element.y + element.height], [element.x, element.y + element.height / 2]], options))
+  else if (element.type === 'draw') group.append(generator.linearPath(element.points.map((point) => [point.x, point.y]), options))
+  else if (element.type === 'line' || element.type === 'arrow') { group.append(generator.line(element.x, element.y, element.x2, element.y2, options)); if (element.type === 'arrow') { const angle = Math.atan2(element.y2 - element.y, element.x2 - element.x), size = 10; group.append(generator.line(element.x2, element.y2, element.x2 - Math.cos(angle - .45) * size, element.y2 - Math.sin(angle - .45) * size, options)); group.append(generator.line(element.x2, element.y2, element.x2 - Math.cos(angle + .45) * size, element.y2 - Math.sin(angle + .45) * size, options)) } }
+  return group
+}
+
 function selectionOverlay(bounds: Bounds, onHandleDown: (handle: Handle, event: PointerEvent<SVGRectElement>) => void, onRotateDown: (event: PointerEvent<SVGCircleElement>) => void, endpoint: CanvasElement | undefined, onEndpointDown: (endpoint: 'start' | 'end', event: PointerEvent<SVGCircleElement>) => void) {
   const handles: Array<[Handle, number, number]> = [['nw', bounds.x, bounds.y], ['n', bounds.x + bounds.width / 2, bounds.y], ['ne', bounds.x + bounds.width, bounds.y], ['e', bounds.x + bounds.width, bounds.y + bounds.height / 2], ['se', bounds.x + bounds.width, bounds.y + bounds.height], ['s', bounds.x + bounds.width / 2, bounds.y + bounds.height], ['sw', bounds.x, bounds.y + bounds.height], ['w', bounds.x, bounds.y + bounds.height / 2]]
   const center = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
@@ -97,13 +136,20 @@ function selectionOverlay(bounds: Bounds, onHandleDown: (handle: Handle, event: 
 
 export function CanvasEditor() {
   const activeTool = useEditorStore((state) => state.activeTool), elements = useEditorStore((state) => state.elements), selectedIds = useEditorStore((state) => state.selectedIds), zoom = useEditorStore((state) => state.zoom), pan = useEditorStore((state) => state.pan)
-  const addElement = useEditorStore((state) => state.addElement), selectElements = useEditorStore((state) => state.selectElements), beginInteraction = useEditorStore((state) => state.beginInteraction), updateElements = useEditorStore((state) => state.updateElements), commitInteraction = useEditorStore((state) => state.commitInteraction)
+  const addElement = useEditorStore((state) => state.addElement), updateElement = useEditorStore((state) => state.updateElement), removeElement = useEditorStore((state) => state.removeElement), selectElements = useEditorStore((state) => state.selectElements), beginInteraction = useEditorStore((state) => state.beginInteraction), updateElements = useEditorStore((state) => state.updateElements), commitInteraction = useEditorStore((state) => state.commitInteraction)
   const deleteSelected = useEditorStore((state) => state.deleteSelected), undo = useEditorStore((state) => state.undo), redo = useEditorStore((state) => state.redo), copySelected = useEditorStore((state) => state.copySelected), pasteClipboard = useEditorStore((state) => state.pasteClipboard), duplicateSelected = useEditorStore((state) => state.duplicateSelected), selectAll = useEditorStore((state) => state.selectAll), groupSelected = useEditorStore((state) => state.groupSelected), ungroupSelected = useEditorStore((state) => state.ungroupSelected), setPan = useEditorStore((state) => state.setPan), zoomAt = useEditorStore((state) => state.zoomAt)
-  const svgRef = useRef<SVGSVGElement>(null), interactionRef = useRef<Interaction | null>(null), spaceHeld = useRef(false)
+  const svgRef = useRef<SVGSVGElement>(null), roughLayerRef = useRef<SVGGElement>(null), interactionRef = useRef<Interaction | null>(null), spaceHeld = useRef(false)
   const [navigation, setNavigation] = useState<{ start: Point; origin: Point } | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
+  const [editingTextId, setEditingTextId] = useState<string | null>(null)
+  const [editingTextValue, setEditingTextValue] = useState('')
   const pointFromEvent = (event: { clientX: number; clientY: number }): Point => { const bounds = svgRef.current!.getBoundingClientRect(); const scale = zoom / 100; return { x: (event.clientX - bounds.left - pan.x) / scale, y: (event.clientY - bounds.top - pan.y) / scale } }
   const selectedElements = elements.filter((element) => selectedIds.includes(element.id)), visibleSelectedElements = selectedElements.filter((element) => element.visible !== false), selectionBounds = unionBounds(visibleSelectedElements), endpointElement = selectedElements.length === 1 ? selectedElements[0] : undefined
+  const editingText = editingTextId ? elements.find((element) => element.id === editingTextId) : undefined
+
+  const startTextEditing = (element: CanvasElement) => { if (element.type !== 'text' || element.locked) return; setEditingTextId(element.id); setEditingTextValue(element.text) }
+  const commitTextEditing = () => { if (!editingTextId) return; if (editingTextValue.trim()) updateElement(editingTextId, (element) => element.type === 'text' ? { ...element, text: editingTextValue } : element); else removeElement(editingTextId); setEditingTextId(null); setEditingTextValue('') }
+  const cancelTextEditing = () => { setEditingTextId(null); setEditingTextValue('') }
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -125,7 +171,7 @@ export function CanvasEditor() {
 
   const handlePointerDown = (event: PointerEvent<SVGSVGElement>) => {
     const point = pointFromEvent(event)
-    if (spaceHeld.current || event.button === 1) { event.currentTarget.setPointerCapture(event.pointerId); setNavigation({ start: { x: event.clientX, y: event.clientY }, origin: pan }); return }
+    if (spaceHeld.current || event.button === 1) { capturePointer(event.currentTarget, event.pointerId); setNavigation({ start: { x: event.clientX, y: event.clientY }, origin: pan }); return }
     if (activeTool === 'select') {
       const target = event.target as Element, id = target.closest('[data-element-id]')?.getAttribute('data-element-id')
       if (!id) { selectElements([]); return }
@@ -136,19 +182,19 @@ export function CanvasEditor() {
       const moving = elements.filter((element) => ids.includes(element.id))
       if (moving.some((element) => element.locked)) return
       beginInteraction(); interactionRef.current = { kind: 'move', start: point, originals: moving, initialElements: elements, bounds: unionBounds(moving)! }
-      event.currentTarget.setPointerCapture(event.pointerId); return
+      capturePointer(event.currentTarget, event.pointerId); return
     }
-    if (activeTool === 'text') { const text = window.prompt('Enter text'); if (text?.trim()) addElement({ id: 'element-' + Date.now(), type: 'text', x: point.x, y: point.y, text: text.trim(), ...defaultStyle }); return }
-    event.currentTarget.setPointerCapture(event.pointerId); setDraft({ tool: activeTool, start: point, points: [point] })
+    if (activeTool === 'text') { const id = makeId(); addElement({ id, type: 'text', x: point.x, y: point.y, text: '', ...defaultStyle }); setEditingTextId(id); setEditingTextValue(''); return }
+    capturePointer(event.currentTarget, event.pointerId); setDraft({ tool: activeTool, start: point, points: [point] })
   }
 
   const handleHandleDown = (handle: Handle, event: PointerEvent<SVGRectElement>) => {
     event.stopPropagation(); if (!selectionBounds) return
-    beginInteraction(); interactionRef.current = { kind: 'resize', start: pointFromEvent(event), originals: selectedElements, initialElements: elements, handle, bounds: selectionBounds }; svgRef.current?.setPointerCapture(event.pointerId)
+    beginInteraction(); interactionRef.current = { kind: 'resize', start: pointFromEvent(event), originals: selectedElements, initialElements: elements, handle, bounds: selectionBounds }; capturePointer(svgRef.current, event.pointerId)
   }
 
-  const handleRotateDown = (event: PointerEvent<SVGCircleElement>) => { event.stopPropagation(); if (!selectionBounds) return; beginInteraction(); interactionRef.current = { kind: 'rotate', start: pointFromEvent(event), originals: selectedElements, initialElements: elements, bounds: selectionBounds }; svgRef.current?.setPointerCapture(event.pointerId) }
-  const handleEndpointDown = (endpoint: 'start' | 'end', event: PointerEvent<SVGCircleElement>) => { event.stopPropagation(); if (!endpointElement || (endpointElement.type !== 'line' && endpointElement.type !== 'arrow')) return; beginInteraction(); interactionRef.current = { kind: 'endpoint', endpoint, start: pointFromEvent(event), originals: [endpointElement], initialElements: elements, bounds: selectionBounds! }; svgRef.current?.setPointerCapture(event.pointerId) }
+  const handleRotateDown = (event: PointerEvent<SVGCircleElement>) => { event.stopPropagation(); if (!selectionBounds) return; beginInteraction(); interactionRef.current = { kind: 'rotate', start: pointFromEvent(event), originals: selectedElements, initialElements: elements, bounds: selectionBounds }; capturePointer(svgRef.current, event.pointerId) }
+  const handleEndpointDown = (endpoint: 'start' | 'end', event: PointerEvent<SVGCircleElement>) => { event.stopPropagation(); if (!endpointElement || (endpointElement.type !== 'line' && endpointElement.type !== 'arrow')) return; beginInteraction(); interactionRef.current = { kind: 'endpoint', endpoint, start: pointFromEvent(event), originals: [endpointElement], initialElements: elements, bounds: selectionBounds! }; capturePointer(svgRef.current, event.pointerId) }
 
   const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
     if (navigation) { setPan({ x: navigation.origin.x + event.clientX - navigation.start.x, y: navigation.origin.y + event.clientY - navigation.start.y }); return }
@@ -177,6 +223,9 @@ export function CanvasEditor() {
 
   const handleWheel = (event: WheelEvent<SVGSVGElement>) => { const bounds = svgRef.current!.getBoundingClientRect(); zoomAt(zoom * (event.deltaY > 0 ? .9 : 1.1), { x: event.clientX - bounds.left, y: event.clientY - bounds.top }) }
   const preview = draft ? (() => { const end = draft.points.at(-1)!; return draft.tool === 'draw' ? { id: 'draft', type: 'draw' as const, points: draft.points, ...defaultStyle } : draft.tool === 'line' || draft.tool === 'arrow' ? { id: 'draft', type: draft.tool, x: draft.start.x, y: draft.start.y, x2: end.x, y2: end.y, ...defaultStyle } : { id: 'draft', type: draft.tool, ...normalize(draft.start, end), ...defaultStyle } })() : null
+  useEffect(() => { if (!roughLayerRef.current || !svgRef.current) return; roughLayerRef.current.replaceChildren(); const generator = rough.svg(svgRef.current); [...elements.filter((element) => element.visible !== false), ...(preview ? [preview] : [])].filter((element) => !['image', 'text'].includes(element.type)).forEach((element) => roughLayerRef.current?.append(drawRoughElement(generator, element))) }, [elements, preview])
   const hiddenLocked = visibleSelectedElements.some((element) => element.locked)
-  return <section className="canvas" aria-label="Whiteboard canvas"><svg ref={svgRef} className="drawing-surface" onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={() => { setDraft(null); interactionRef.current = null; setNavigation(null) }} onWheel={handleWheel}><defs><marker id="arrowhead" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8" fill="none" stroke="#5b5ce2" strokeWidth="1.5" /></marker></defs><g transform={'translate(' + pan.x + ' ' + pan.y + ') scale(' + (zoom / 100) + ')'}>{elements.filter((element) => element.visible !== false).map(renderElement)}{preview && renderElement(preview)}{selectionBounds && !hiddenLocked && selectionOverlay(selectionBounds, handleHandleDown, handleRotateDown, endpointElement, handleEndpointDown)}</g></svg>{elements.length === 0 && !draft && <div className="canvas-center-mark" aria-hidden="true"><span>Start drawing</span><small>Select a tool to begin</small></div>}</section>
+  const textScale = zoom / 100
+  const textEditorStyle = editingText && editingText.type === 'text' ? { left: pan.x + editingText.x * textScale, top: pan.y + (editingText.y - (editingText.fontSize ?? 20)) * textScale, color: editingText.stroke, fontFamily: (editingText.fontFamily ?? 'DM Sans') + ', sans-serif', fontSize: (editingText.fontSize ?? 20) * textScale, textAlign: editingText.textAlign, minWidth: 160 * textScale } : undefined
+  return <section className="canvas" aria-label="Whiteboard canvas"><svg ref={svgRef} className="drawing-surface" onDoubleClick={(event) => { const id = (event.target as Element).closest('[data-element-id]')?.getAttribute('data-element-id'); const element = id ? elements.find((item) => item.id === id) : undefined; if (element?.type === 'text') startTextEditing(element) }} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={() => { setDraft(null); interactionRef.current = null; setNavigation(null) }} onWheel={handleWheel}><defs><marker id="arrowhead" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8" fill="none" stroke="#5b5ce2" strokeWidth="1.5" /></marker></defs><g transform={'translate(' + pan.x + ' ' + pan.y + ') scale(' + textScale + ')'}><g ref={roughLayerRef} className="rough-layer" />{elements.filter((element) => element.visible !== false).map(renderNativeElement)}{selectionBounds && !hiddenLocked && selectionOverlay(selectionBounds, handleHandleDown, handleRotateDown, endpointElement, handleEndpointDown)}</g></svg>{editingText && editingText.type === 'text' && <textarea className="text-editor" aria-label="Edit text" autoFocus value={editingTextValue} style={textEditorStyle} onPointerDown={(event) => event.stopPropagation()} onChange={(event) => setEditingTextValue(event.target.value)} onBlur={commitTextEditing} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); cancelTextEditing() } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); commitTextEditing() } }} />}{elements.length === 0 && !draft && !editingText && <div className="canvas-center-mark" aria-hidden="true"><span>Start drawing</span><small>Select a tool to begin</small></div>}</section>
 }
